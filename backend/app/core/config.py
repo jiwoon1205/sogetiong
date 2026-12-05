@@ -90,6 +90,7 @@ class Settings(BaseSettings):
     rec_liked_full: int = 4  # ③ 이 횟수에서 최대 (5번째 좋아요는 바로 매칭)
     rec_taste_max: float = 2.0  # ④ 관심사(겹치는 수)·MBTI가 가장 잘 맞을 때의 배수
     rec_effort_max: float = 2.0  # ⑤ 프로필을 정성껏 다 채웠을 때의 배수 (matching_service.effort)
+    rec_today_factor: float = 2.0  # ⑧ 오늘(한국 시간) 접속한 사람의 배수 (2026-12-05). 1이면 끔
     # 좋아요 쌓기 (2026-10-24): 매칭이 안 되면 마지막 좋아요 후 이 시간이 지나 다시 추천에 나온다.
     # 같은 사람에게 이 횟수째 좋아요를 보내면 바로 매칭 (슈퍼 라이크와 같은 효과)
     like_repeat_hours: int = 72  # 2026-11-09: 48시간(2일) → 72시간(3일)

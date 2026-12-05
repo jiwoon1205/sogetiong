@@ -310,10 +310,23 @@ def activity_of(db: Session, user_ids: list[uuid.UUID]) -> dict[uuid.UUID, float
     return {uid: min(n / days, 1.0) for uid, n in rows}
 
 
+def visited_today_ids(db: Session, user_ids: list[uuid.UUID]) -> set[uuid.UUID]:
+    """오늘(한국 시간) 접속한 사람 (2026-12-05: 추천에서 더 잘 나오게)."""
+    if not user_ids:
+        return set()
+    rows = (
+        db.query(UserDailyVisit.user_id)
+        .filter(UserDailyVisit.user_id.in_(user_ids), UserDailyVisit.visit_date == kst_today())
+        .all()
+    )
+    return {uid for (uid,) in rows}
+
+
 def people_from_profiles(db: Session, profiles: list[PublicProfile]) -> list[Person]:
     user_ids = [p.user_id for p in profiles]
     prefs = preferences_of(db, user_ids)
     activity = activity_of(db, user_ids)
+    today = visited_today_ids(db, user_ids)
     births = birth_dates_of(db, user_ids)
     interests = interests_of(db, user_ids)
     evaluations = latest_evaluations(db, user_ids)
@@ -343,6 +356,7 @@ def people_from_profiles(db: Session, profiles: list[PublicProfile]) -> list[Per
                 has_height=p.height_cm is not None,
                 tier=evaluation.tier if evaluation else None,
                 activity=activity.get(p.user_id, 0.0),
+                visited_today=p.user_id in today,
                 super_vip=p.user_id in supers,
                 university_id=schools.get(p.user_id),
             )
@@ -549,6 +563,7 @@ def matching_weights():
         effort_max=s.rec_effort_max,
         sent_many_count=s.rec_sent_many_count,
         sent_many_factor=s.rec_sent_many_factor,
+        today_factor=s.rec_today_factor,
     )
 
 

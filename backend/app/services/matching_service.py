@@ -58,6 +58,8 @@ class Person:
     tier: str | None = None  # HIGH / MID / LOW (내부 전용)
     # 활동 점수 0~1: 최근 14일 중 접속한 날 수 ÷ 14 (2026-10-01)
     activity: float = 0.0
+    # 오늘(한국 시간) 접속했는지 (2026-12-05): 오늘 들어온 사람은 추천에 더 잘 나온다 (Weights.today_factor)
+    visited_today: bool = False
     # 슈퍼 VIP (2026-10-12, 관리자 지정): 나이·캠퍼스 조건과 무관하게 추천에 나온다 (내부 전용)
     super_vip: bool = False
     # 학교 (2026-10-24 경희대 확장). None = 모름 (예전 테스트처럼 학교를 안 넣은 경우 → 학교 조건을 보지 않음)
@@ -86,6 +88,8 @@ class Weights:
     # ⑦ 내가 좋아요를 정확히 3번 보낸 사람 → 이 배수 (2026-11-24). 기본 1(그대로).
     #    이번 이용권 기간에 매칭이 많은(5회+) 사람만 0.2로 낮춘다 → api/v1/matching.discover, rec_quota_service
     sent_three_factor: float = 1.0
+    # ⑧ 오늘 접속한 사람 → 이 배수 (2026-12-05, 기본 2배). 지금 답장할 수 있는 사람을 앞으로
+    today_factor: float = 1.0
 
 
 # ---------- Stage 1: 조건 확인 ----------
@@ -287,7 +291,12 @@ def weight(viewer: Person, candidate: Person, weights: Weights, liked_count: int
     sent = weights.sent_many_factor if weights.sent_many_count > 0 and sent_count >= weights.sent_many_count else 1.0
     if sent_count == 3:
         sent *= weights.sent_three_factor
-    return max(tier, 0.01) * max(activity, 0.01) * max(liked, 0.01) * max(pref, 0.01) * max(care, 0.01) * max(sent, 0.01)
+    # ⑧ 오늘 접속한 사람 (2026-12-05)
+    today = weights.today_factor if candidate.visited_today else 1.0
+    return (
+        max(tier, 0.01) * max(activity, 0.01) * max(liked, 0.01) * max(pref, 0.01) * max(care, 0.01) * max(sent, 0.01)
+        * max(today, 0.01)
+    )
 
 
 def seeded_uniform(seed: str, user_id: uuid.UUID) -> float:

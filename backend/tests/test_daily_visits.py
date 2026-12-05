@@ -113,3 +113,22 @@ def test_frequent_visitor_is_drawn_more_often(sent_codes, db, monkeypatch, new_d
     # 가중치 약 714 : 72 → 맨 앞 확률 약 91%. 30번 중 20번 미만일 확률은 10만분의 1 수준
     assert firsts.count(frequent.profile_id) >= 20
     assert set(firsts) <= {frequent.profile_id, rare.profile_id}
+
+
+def test_people_know_who_visited_today(sent_codes, db):
+    """추천 후보에 "오늘 접속했는지"가 붙고, 기본 배수는 2배 (2026-12-05)."""
+    from app.models.profile import PublicProfile
+    from app.services import profile_service
+
+    signup(sent_codes, db, "a@hufs.ac.kr")
+    signup(sent_codes, db, "b@hufs.ac.kr")
+    a, b = _user(db, "a@hufs.ac.kr"), _user(db, "b@hufs.ac.kr")
+    # b는 어제만 접속
+    db.query(UserDailyVisit).filter(UserDailyVisit.user_id == b.id).delete()
+    db.add(UserDailyVisit(user_id=b.id, visit_date=kst_today() - timedelta(days=1)))
+    db.commit()
+    assert profile_service.visited_today_ids(db, [a.id, b.id]) == {a.id}
+    profiles = db.query(PublicProfile).filter(PublicProfile.user_id.in_([a.id, b.id])).all()
+    flags = {p.user_id: p.visited_today for p in profile_service.people_from_profiles(db, profiles)}
+    assert flags.get(a.id) is True and flags.get(b.id) in (False, None)
+    assert profile_service.matching_weights().today_factor == 2.0

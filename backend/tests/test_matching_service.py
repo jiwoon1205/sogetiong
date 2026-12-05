@@ -313,3 +313,21 @@ def test_default_weights_sum_to_one():
     assert d["rec_tier_same"] == d["rec_activity_max"] == d["rec_liked_max"] == d["rec_taste_max"] == d["rec_effort_max"] == 2.0
     assert d["weight_completeness"] == 0.0  # 완성도는 ⑤ 프로필 정성으로 옮김
     assert d["like_repeat_hours"] == 72 and d["like_repeat_match_count"] == 5
+
+
+def test_visited_today_doubles_weight():
+    """오늘 접속한 사람은 추천 가중치가 today_factor배 (2026-12-05)."""
+    viewer = person("MALE", want="FEMALE")
+    w2 = Weights(interest=0.80, completeness=0.0, mbti=0.20, today_factor=2.0)
+    today, other = person("FEMALE", want="MALE", visited_today=True), person("FEMALE", want="MALE")
+    assert weight(viewer, today, w2) == 2 * weight(viewer, other, w2)
+    assert weight(viewer, today, W) == weight(viewer, other, W)  # 기본 1배(끔)
+
+
+def test_visited_today_shows_up_earlier_more_often():
+    viewer = person("MALE", want="FEMALE")
+    w2 = Weights(interest=0.80, completeness=0.0, mbti=0.20, today_factor=2.0)
+    today, other = person("FEMALE", want="MALE", visited_today=True), person("FEMALE", want="MALE")
+    rng = random.Random(7)
+    first = sum(draw(viewer, [other, today], w2, rng=rng)[0] is today for _ in range(3000))
+    assert 1800 < first < 2200  # 2배면 약 2/3 확률로 먼저
