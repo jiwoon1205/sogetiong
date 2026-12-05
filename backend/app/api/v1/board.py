@@ -196,7 +196,7 @@ def get_post(post_id: uuid.UUID, current: CurrentUser = Depends(get_current_user
 @router.delete("/board/posts/{post_id}")
 def delete_post(post_id: uuid.UUID, current: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
     post = db.get(BoardPost, post_id)
-    if post is None or post.author_user_id != current.id or post.deleted_at is not None:
+    if post is None or post.author_user_id != current.id or (post.deleted_at is not None and not board_service.shadowed_for(post, current.id)):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="글을 찾을 수 없어요.")
     board_service.delete_post(post)
     db.commit()
@@ -220,7 +220,9 @@ def create_comment(post_id: uuid.UUID, payload: CommentCreate, current: CurrentU
 @router.delete("/board/comments/{comment_id}")
 def delete_comment(comment_id: uuid.UUID, current: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
     comment = db.get(BoardComment, comment_id)
-    if comment is None or comment.author_user_id != current.id or comment.deleted_at is not None:
+    if comment is None or comment.author_user_id != current.id or (
+        comment.deleted_at is not None and not board_service.shadowed_for(comment, current.id)
+    ):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="댓글을 찾을 수 없어요.")
     board_service.delete_comment(db, comment)
     db.commit()

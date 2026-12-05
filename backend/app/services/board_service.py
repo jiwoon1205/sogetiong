@@ -333,10 +333,26 @@ def close_rooms_between(db: Session, user_id: uuid.UUID, target_id: uuid.UUID) -
 
 
 # ---------- 글 · 댓글 ----------
+# 관리자가 지운 글·댓글은 쓴 사람 본인에게만 그대로 보인다 (2026-12-05).
+# 본인은 지워진 줄 모르고, 다른 사람에게는 안 보인다. (deleted_by_admin_id 가 있으면 관리자가 지운 것)
+
+
+def shadowed_for(row, viewer_id: uuid.UUID) -> bool:
+    """관리자가 지웠지만 쓴 사람 본인이라 아직 보이는 글·댓글인지."""
+    return row.deleted_at is not None and row.deleted_by_admin_id is not None and row.author_user_id == viewer_id
+
+
+def _alive_for(model, viewer_id: uuid.UUID):
+    """보는 사람에게 살아 있는 글·댓글 조건: 안 지워졌거나, 관리자가 지운 내 것."""
+    return or_(
+        model.deleted_at.is_(None),
+        (model.deleted_by_admin_id.isnot(None)) & (model.author_user_id == viewer_id),
+    )
+
 
 def _visible_posts(db: Session, viewer_id: uuid.UUID):
     hidden_authors = blocked_ids(db, viewer_id)
-    q = db.query(BoardPost).filter(BoardPost.deleted_at.is_(None), BoardPost.hidden_at.is_(None))
+    q = db.query(BoardPost).filter(_alive_for(BoardPost, viewer_id), BoardPost.hidden_at.is_(None))
     if hidden_authors:
         q = q.filter(BoardPost.author_user_id.notin_(hidden_authors))
     return q
@@ -377,7 +393,9 @@ def create_post(db: Session, user: User, profile: BoardProfile, board: str, titl
 
 def get_post(db: Session, viewer_id: uuid.UUID, post_id: uuid.UUID) -> BoardPost:
     post = db.get(BoardPost, post_id)
-    if post is None or post.deleted_at is not None or post.author_user_id in blocked_ids(db, viewer_id):
+    if post is None or post.author_user_id in blocked_ids(db, viewer_id):
+        raise BoardError("글을 찾을 수 없어요.", "NOT_FOUND", 404)
+    if post.deleted_at is not None and not shadowed_for(post, viewer_id):
         raise BoardError("글을 찾을 수 없어요.", "NOT_FOUND", 404)
     if post.hidden_at is not None and post.author_user_id != viewer_id:
         raise BoardError("신고로 숨겨진 글이에요.", "HIDDEN", 404)
@@ -387,7 +405,7 @@ def get_post(db: Session, viewer_id: uuid.UUID, post_id: uuid.UUID) -> BoardPost
 
 def comments_of(db: Session, viewer_id: uuid.UUID, post_id: uuid.UUID) -> list[BoardComment]:
     hidden_authors = blocked_ids(db, viewer_id)
-    q = db.query(BoardComment).filter(BoardComment.post_id == post_id, BoardComment.deleted_at.is_(None))
+    q = db.query(BoardComment).filter(BoardComment.post_id == post_id, _alive_for(BoardComment, viewer_id))
     if hidden_authors:
         q = q.filter(BoardComment.author_user_id.notin_(hidden_authors))
     rows = q.order_by(BoardComment.created_at).all()
@@ -403,7 +421,7 @@ def create_comment(
     target: BoardComment | None = None
     if reply_to_id is not None:
         target = db.get(BoardComment, reply_to_id)
-        if target is None or target.post_id != post.id or target.deleted_at is not None:
+        if target is None or target.post_id != post.id or (target.deleted_at is not None and not shadowed_for(target, user.id)):
             raise BoardError("답글을 달 댓글을 찾을 수 없어요.", "NOT_FOUND", 404)
         if target.author_user_id in blocked_ids(db, user.id):
             raise BoardError("답글을 달 수 없는 댓글이에요.", "BLOCKED", 403)
@@ -419,9 +437,17 @@ def create_comment(
         parent_id=(target.parent_id or target.id) if target else None,
         reply_to_user_id=target.author_user_id if target else None,
     )
+    # 관리자가 지운 내 댓글에 내가 단 답글도 다른 사람에게는 안 보이게 (본인에게만 보임)
+    if target is not None and shadowed_for(target, user.id):
+        comment.deleted_at = target.deleted_at
+        comment.deleted_by_admin_id = target.deleted_by_admin_id
     db.add(comment)
-    post.comment_count = (post.comment_count or 0) + 1
+    if comment.deleted_at is None:
+        post.comment_count = (post.comment_count or 0) + 1
     db.flush()
+    # 다른 사람에게 안 보이는 글·댓글이면 아무에게도 알리지 않는다
+    if comment.deleted_at is not None or post.deleted_at is not None:
+        return comment
     # 답글을 받은 사람에게 알림 (글쓴이와 같은 사람이면 아래 글쓴이 알림 하나만)
     if target is not None and target.author_user_id not in (user.id, post.author_user_id):
         notification_service.notify(
@@ -437,11 +463,18 @@ def create_comment(
 
 
 def delete_post(post: BoardPost, *, admin_id: uuid.UUID | None = None) -> None:
+    if post.deleted_at is not None and admin_id is None:
+        # 관리자가 이미 지운 글을 본인이 지움 → 이제 본인에게도 안 보인다 (지운 기록은 감사 로그에 남아 있음)
+        post.deleted_by_admin_id = None
+        return
     post.deleted_at = utcnow()
     post.deleted_by_admin_id = admin_id
 
 
 def delete_comment(db: Session, comment: BoardComment, *, admin_id: uuid.UUID | None = None) -> None:
+    if comment.deleted_at is not None and admin_id is None:
+        comment.deleted_by_admin_id = None  # 관리자가 지운 내 댓글을 본인이 지움 → 본인에게도 안 보임
+        return
     if comment.deleted_at is None:
         post = db.get(BoardPost, comment.post_id)
         if post is not None and comment.hidden_at is None:

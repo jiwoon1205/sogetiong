@@ -304,3 +304,53 @@ def test_admin_can_list_and_read_note_rooms(sent_codes, db):
     assert db.query(AuditLog).filter(AuditLog.action == "NOTE_VIEW").count() == 1
     activity = admin.get(f"/api/v1/admin/board/profiles/{mp['id']}").json()
     assert activity["notes"][0]["id"] == room_id
+
+
+def test_admin_deleted_post_still_shows_to_author_only(sent_codes, db):
+    """관리자가 지운 글은 쓴 사람에게는 그대로 보이고 다른 사람에게는 안 보인다 (2026-12-05)."""
+    admin, w, m = _people(sent_codes, db)
+    _make(w, "봄바람")
+    _make(m, "가을")
+    post = _post(w)
+    assert admin.delete(f"/api/v1/admin/board/posts/{post['id']}").status_code == 200
+
+    # 다른 사람: 목록에도 없고, 열 수도 댓글도 신고도 못 함
+    assert m.get("/api/v1/board/posts").json()["posts"] == []
+    assert m.get(f"/api/v1/board/posts/{post['id']}").status_code == 404
+    assert m.post(f"/api/v1/board/posts/{post['id']}/comments", json={"body": "hi"}).status_code == 404
+    # 쓴 사람: 목록·글 모두 평소와 똑같이 보인다 (지워졌다는 표시 없음)
+    mine = w.get("/api/v1/board/posts").json()["posts"]
+    assert [p["id"] for p in mine] == [post["id"]]
+    detail = w.get(f"/api/v1/board/posts/{post['id']}").json()
+    assert detail["post"]["title"] == "안녕" and detail["post"]["hidden"] is False and "deleted" not in detail["post"]
+    # 본인이 댓글을 달아도 아무도 모른다
+    assert w.post(f"/api/v1/board/posts/{post['id']}/comments", json={"body": "혼잣말"}).status_code == 201
+    # 본인이 지우면 그때는 본인에게도 사라진다
+    assert w.delete(f"/api/v1/board/posts/{post['id']}").status_code == 200
+    assert w.get("/api/v1/board/posts").json()["posts"] == []
+    assert w.get(f"/api/v1/board/posts/{post['id']}").status_code == 404
+
+
+def test_admin_deleted_comment_still_shows_to_author_only(sent_codes, db):
+    admin, w, m = _people(sent_codes, db)
+    _make(w, "봄바람")
+    _make(m, "가을")
+    post = _post(w)
+    c = m.post(f"/api/v1/board/posts/{post['id']}/comments", json={"body": "나쁜 말"}).json()
+    assert admin.delete(f"/api/v1/admin/board/comments/{c['id']}").status_code == 200
+
+    assert w.get(f"/api/v1/board/posts/{post['id']}").json()["comments"] == []  # 다른 사람에게는 안 보임
+    mine = m.get(f"/api/v1/board/posts/{post['id']}").json()["comments"]
+    assert [x["body"] for x in mine] == ["나쁜 말"]  # 쓴 사람에게는 보임
+    # 그 댓글에 단 내 답글도 나에게만 보이고, 알림도 안 간다
+    wid = _user(db, "w@hufs.ac.kr").id
+    before = db.query(Notification).filter(Notification.user_id == wid).count()
+    r = m.post(f"/api/v1/board/posts/{post['id']}/comments", json={"body": "덧붙임", "reply_to_id": c["id"]})
+    assert r.status_code == 201, r.text
+    assert w.get(f"/api/v1/board/posts/{post['id']}").json()["comments"] == []
+    assert len(m.get(f"/api/v1/board/posts/{post['id']}").json()["comments"]) == 2
+    assert db.query(Notification).filter(Notification.user_id == wid).count() == before
+    assert w.get(f"/api/v1/board/posts/{post['id']}").json()["post"]["comment_count"] == 0
+    # 본인이 지우면 본인에게도 사라진다
+    assert m.delete(f"/api/v1/board/comments/{c['id']}").status_code == 200
+    assert [x["body"] for x in m.get(f"/api/v1/board/posts/{post['id']}").json()["comments"]] == ["덧붙임"]
